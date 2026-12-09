@@ -49,6 +49,17 @@ const DOMAIN_COLORS: Record<string, string> = {
   Technology: "#7c3aed",
 };
 
+function getCaseLabel(caseId: string, retrievedCases: any[] | undefined): string {
+  const c = retrievedCases?.find((item: any) => item.case_id === caseId);
+  if (!c) return caseId;
+  const rawText = typeof c.raw_text === "string" ? c.raw_text : "";
+  const match = rawText.match(/Startup Name:\s*([^.]+)\./i);
+  if (match && match[1]) {
+    return `${match[1].trim()} (${caseId})`;
+  }
+  return caseId;
+}
+
 // ── HTML Generator ────────────────────────────────────────────────────────────
 
 function buildReportHTML(trace: DecisionTrace): string {
@@ -64,7 +75,7 @@ function buildReportHTML(trace: DecisionTrace): string {
       const weight = trace.agent_weights[d];
       const conf = trace.agent_confidences[d];
       const claim = (trace.agent_claims[d] ?? "\u2014").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      const cited = (trace.agent_citations[d] ?? []).join(", ") || "\u2014";
+      const cited = (trace.agent_citations[d] ?? []).map((cid) => getCaseLabel(cid, trace.retrieved_cases)).join(", ") || "\u2014";
       const color = DOMAIN_COLORS[d] ?? "#374151";
       const scoreBar = Math.round((score / 100) * 80);
       return `<tr>
@@ -80,7 +91,7 @@ function buildReportHTML(trace: DecisionTrace): string {
         <td style="text-align:center">${(weight * 100).toFixed(1)}%</td>
         <td style="text-align:center">${pct(conf)}</td>
         <td>${claim}</td>
-        <td style="text-align:center;font-size:8pt;color:#6b7280;font-family:'Courier New',monospace">${cited}</td>
+        <td style="text-align:center;font-size:8pt;color:#374151;font-family:Arial,sans-serif">${cited}</td>
       </tr>`;
     })
     .join("");
@@ -110,15 +121,20 @@ function buildReportHTML(trace: DecisionTrace): string {
     .map((c, i) => {
       const cid = String(c.case_id ?? `case_${i + 1}`);
       const outcome = String(c.outcome ?? "unknown");
+      const isLiveSignal = cid.startsWith("live_") || String(c.split ?? "") === "live_market" || outcome === "unknown";
       const risk = String(c.primary_risk_category ?? "General");
       const summary = String(c.root_cause_summary ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       const sim = typeof c.similarity_score === "number"
         ? (c.similarity_score * 100).toFixed(1) + "%" : "\u2014";
-      const oc = outcome === "success" ? "#16a34a" : outcome === "failed" ? "#dc2626" : "#d97706";
+      const oc = outcome === "success" ? "#16a34a" : outcome === "failed" ? "#dc2626" : isLiveSignal ? "#0284c7" : "#d97706";
+      const rawText = typeof c.raw_text === "string" ? c.raw_text : "";
+      const nameMatch = rawText.match(/Startup Name:\s*([^.]+)\./i);
+      const startupName = nameMatch && nameMatch[1] ? nameMatch[1].trim() : cid;
+      const outcomeLabel = isLiveSignal ? "LIVE SIGNAL" : outcome.toUpperCase();
       return `<tr>
-        <td><code>${cid}</code></td>
+        <td><strong>${startupName}</strong><br/><code style="font-size:7pt;color:#6b7280">${cid}</code></td>
         <td>${String(c.industry ?? "\u2014")}</td>
-        <td><strong style="color:${oc}">${outcome.toUpperCase()}</strong></td>
+        <td><strong style="color:${oc}">${outcomeLabel}</strong></td>
         <td>${risk}</td>
         <td style="text-align:center">${sim}</td>
         <td style="font-size:8pt;color:#374151">${summary}</td>
@@ -128,7 +144,7 @@ function buildReportHTML(trace: DecisionTrace): string {
   // Board transcript
   const transcriptRows = domains.map((d) => {
     const claim = (trace.agent_claims[d] ?? "\u2014").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const cited = (trace.agent_citations[d] ?? []).join(", ") || "\u2014";
+    const cited = (trace.agent_citations[d] ?? []).map((cid) => getCaseLabel(cid, trace.retrieved_cases)).join(", ") || "\u2014";
     const color = DOMAIN_COLORS[d] ?? "#374151";
     return `<div style="margin-bottom:14pt;padding-bottom:14pt;border-bottom:0.5pt solid #e5e7eb">
       <div style="display:flex;justify-content:space-between;align-items:baseline;padding-left:8pt;border-left:3pt solid ${color};margin-bottom:6pt">
@@ -304,11 +320,64 @@ code{font-family:"Courier New",monospace;font-size:8.5pt}
     </div>
   </div>
 
-  <!-- S5: HITL (conditional) -->
-  ${trace.hitl_triggered ? `
+  <!-- S5: Live Market Intelligence -->
   <div style="margin-bottom:28pt">
     <div style="font-family:Arial,sans-serif;font-size:9pt;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:#6d28d9;border-bottom:1.5pt solid #6d28d9;padding-bottom:4pt;margin-bottom:14pt">
       <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">5</span>
+      Real-Time Market Intelligence
+    </div>
+    <p style="font-size:8.5pt;color:#6b7280;margin-bottom:10pt">Real-time competitor funding, search signals, and industry dynamics fetched live during evaluation.</p>
+    ${(() => {
+      const intel = trace.market_intel;
+      const hasSignals = Boolean(
+        intel && (
+          (intel.funding_signals && intel.funding_signals.length > 0) ||
+          (intel.competitor_signals && intel.competitor_signals.length > 0) ||
+          (intel.market_signals && intel.market_signals.length > 0)
+        )
+      );
+
+      if (!hasSignals) {
+        return `
+        <div style="padding:10pt 14pt;background:#f9fafb;border:1pt dashed #d1d5db;border-radius:4pt;font-size:8.5pt;color:#4b5563">
+          <strong>Search Engine: ${intel?.source === "serpapi" ? "SerpAPI" : intel?.source === "duckduckgo" ? "DuckDuckGo" : "Live Search (Unconfigured in this historical run)"}</strong><br/>
+          <span style="color:#6b7280;margin-top:4pt;display:block">
+            ${intel?.source === "none" || !intel ? "Zero external signals were scraped during this historical evaluation run. In current evaluations, DuckDuckGo live web scraping queries real-time competitor funding, regulatory landscape, and current market shifts." : "Engine connected. No external market risk alerts were flagged for this query."}
+          </span>
+        </div>`;
+      }
+
+      const safeIntel = intel!;
+      const fundingItems = (safeIntel.funding_signals ?? []).map(s => `<li style="margin-bottom:3pt">${s.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</li>`).join("");
+      const compItems = (safeIntel.competitor_signals ?? []).map(s => `<li style="margin-bottom:3pt">${s.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</li>`).join("");
+      const mktItems = (safeIntel.market_signals ?? []).map(s => `<li style="margin-bottom:3pt">${s.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</li>`).join("");
+
+      return `
+      <div style="margin-bottom:8pt;font-size:8pt;font-family:Arial,sans-serif;color:#6b7280">
+        Engine: <strong style="color:#111827">${safeIntel.source === "serpapi" ? "SerpAPI Live Web" : "DuckDuckGo Real-Time Search"}</strong>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10pt;font-size:8pt">
+        <div style="background:#f0fdf4;border:.5pt solid #86efac;border-radius:4pt;padding:8pt 10pt">
+          <div style="font-family:Arial,sans-serif;font-weight:700;color:#16a34a;margin-bottom:6pt;text-transform:uppercase;font-size:7.5pt">💰 Funding Signals</div>
+          <ul style="padding-left:12pt;color:#374151;line-height:1.5">${fundingItems || "<li>No active funding rounds detected</li>"}</ul>
+        </div>
+        <div style="background:#eff6ff;border:.5pt solid #93c5fd;border-radius:4pt;padding:8pt 10pt">
+          <div style="font-family:Arial,sans-serif;font-weight:700;color:#2563eb;margin-bottom:6pt;text-transform:uppercase;font-size:7.5pt">🏢 Competitor Signals</div>
+          <ul style="padding-left:12pt;color:#374151;line-height:1.5">${compItems || "<li>No direct challenger alerts</li>"}</ul>
+        </div>
+        <div style="background:#fffbeb;border:.5pt solid #fcd34d;border-radius:4pt;padding:8pt 10pt">
+          <div style="font-family:Arial,sans-serif;font-weight:700;color:#d97706;margin-bottom:6pt;text-transform:uppercase;font-size:7.5pt">📈 Market Shifts</div>
+          <ul style="padding-left:12pt;color:#374151;line-height:1.5">${mktItems || "<li>Standard sector volatility</li>"}</ul>
+        </div>
+      </div>`;
+    })()}
+  </div>
+
+  <!-- S6: HITL (conditional) -->
+  ${trace.hitl_triggered ? `
+  <div style="margin-bottom:28pt">
+    <div style="font-family:Arial,sans-serif;font-size:9pt;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:#6d28d9;border-bottom:1.5pt solid #6d28d9;padding-bottom:4pt;margin-bottom:14pt">
+      <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">6</span>
       Human-in-the-Loop (HITL) Escalation
     </div>
     <div style="padding:12pt 14pt;background:#fffbeb;border:1.5pt solid #d97706;border-radius:4pt;margin-bottom:14pt">
@@ -326,7 +395,7 @@ code{font-family:"Courier New",monospace;font-size:8.5pt}
   <!-- S Red Team -->
   <div style="margin-bottom:28pt">
     <div style="font-family:Arial,sans-serif;font-size:9pt;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:#6d28d9;border-bottom:1.5pt solid #6d28d9;padding-bottom:4pt;margin-bottom:14pt">
-      <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${5 + sectionBase}</span>
+      <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${6 + sectionBase}</span>
       Red Team Adversarial Review
     </div>
     <p style="font-size:8.5pt;color:#6b7280;margin-bottom:10pt">
@@ -349,7 +418,7 @@ code{font-family:"Courier New",monospace;font-size:8.5pt}
   ${(trace.retrieved_cases ?? []).length > 0 ? `
   <div style="margin-bottom:28pt" class="page-break">
     <div style="font-family:Arial,sans-serif;font-size:9pt;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:#6d28d9;border-bottom:1.5pt solid #6d28d9;padding-bottom:4pt;margin-bottom:14pt">
-      <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${6 + sectionBase}</span>
+      <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${7 + sectionBase}</span>
       Historical Evidence Base
     </div>
     <p style="font-size:8.5pt;color:#6b7280;margin-bottom:10pt">Top-${trace.retrieved_cases!.length} cases retrieved from ChromaDB via local semantic embedding (all-MiniLM-L6-v2) cosine similarity. Test-set cases are hard-excluded (SRS F-03).</p>
@@ -364,7 +433,7 @@ code{font-family:"Courier New",monospace;font-size:8.5pt}
   <!-- S Transcript -->
   <div style="margin-bottom:28pt" class="page-break">
     <div style="font-family:Arial,sans-serif;font-size:9pt;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:#6d28d9;border-bottom:1.5pt solid #6d28d9;padding-bottom:4pt;margin-bottom:14pt">
-      <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${(trace.retrieved_cases ?? []).length > 0 ? 7 + sectionBase : 6 + sectionBase}</span>
+      <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${(trace.retrieved_cases ?? []).length > 0 ? 8 + sectionBase : 7 + sectionBase}</span>
       Board Deliberation Transcript
     </div>
     <p style="font-size:8.5pt;color:#6b7280;margin-bottom:14pt">Verbatim claims from each domain-specialist agent. Claims are LLM-generated and do not affect fusion math.</p>
@@ -409,7 +478,7 @@ code{font-family:"Courier New",monospace;font-size:8.5pt}
     return `
     <div style="margin-bottom:28pt" class="page-break">
       <div style="font-family:Arial,sans-serif;font-size:9pt;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:#6d28d9;border-bottom:1.5pt solid #6d28d9;padding-bottom:4pt;margin-bottom:14pt">
-        <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${(trace.retrieved_cases ?? []).length > 0 ? 8 + sectionBase : 7 + sectionBase}</span>
+        <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${(trace.retrieved_cases ?? []).length > 0 ? 9 + sectionBase : 8 + sectionBase}</span>
         Sensitivity Analysis (SRS F-14)
       </div>
       <p style="font-size:8.5pt;color:#6b7280;margin-bottom:10pt">
@@ -440,7 +509,7 @@ code{font-family:"Courier New",monospace;font-size:8.5pt}
   <!-- S Methodology -->
   <div style="margin-bottom:28pt" class="page-break">
     <div style="font-family:Arial,sans-serif;font-size:9pt;font-weight:700;text-transform:uppercase;letter-spacing:.12em;color:#6d28d9;border-bottom:1.5pt solid #6d28d9;padding-bottom:4pt;margin-bottom:14pt">
-      <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${(trace.retrieved_cases ?? []).length > 0 ? 8 + sectionBase : 7 + sectionBase}</span>
+      <span style="display:inline-block;width:18pt;height:18pt;background:#1e1b4b;color:white;border-radius:2pt;font-size:8pt;font-weight:700;text-align:center;line-height:18pt;margin-right:6pt;vertical-align:middle">${(trace.retrieved_cases ?? []).length > 0 ? 10 + sectionBase : 9 + sectionBase}</span>
       Methodology &amp; Reproducibility (SRS F-17)
     </div>
     <div style="background:#f9fafb;border:.5pt solid #d1d5db;border-radius:4pt;padding:12pt 14pt;font-size:8.5pt;line-height:1.8;margin-bottom:14pt">

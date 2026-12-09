@@ -78,7 +78,6 @@ async def red_team_node(state: ReviewBoardState) -> dict:
     claims = state.get("agent_claims", {})
     startup_pitch = state.get("startup_pitch", "")
 
-    client = AsyncGroq(api_key=Config.llm.groq_api_key)
     prompt = _RED_TEAM_PROMPT.format(
         pitch=startup_pitch,
         decision=current_decision,
@@ -92,8 +91,9 @@ async def red_team_node(state: ReviewBoardState) -> dict:
     await asyncio.sleep(2)
 
     last_exc = None
-    for attempt in range(2):  # One retry on malformed JSON (consistent with F-05 pattern)
+    for attempt in range(2):  # One retry on malformed JSON or rate limit
         try:
+            client = AsyncGroq(api_key=Config.llm.groq_api_key)
             resp = await client.chat.completions.create(
                 model=Config.llm.red_team_model,
                 messages=[{"role": "user", "content": prompt}],
@@ -139,8 +139,15 @@ async def red_team_node(state: ReviewBoardState) -> dict:
                 logger.warning(f"[{eval_id}] Red Team malformed output (attempt 1/2): {exc}. Retrying...")
 
         except Exception as exc:
-            logger.error(f"[{eval_id}] Red Team unexpected error (attempt {attempt+1}/2): {exc}")
+            from key_rotator import is_rate_limit_error
             last_exc = exc
+            if is_rate_limit_error(exc) and attempt == 0:
+                logger.warning(
+                    f"[{eval_id}] Red Team hit rate limit ({exc}). Rotating Groq key and retrying..."
+                )
+                Config.llm.rotate_groq()
+                continue
+            logger.error(f"[{eval_id}] Red Team unexpected error (attempt {attempt+1}/2): {exc}")
             break
 
     # Red Team failure: log and degrade gracefully — do NOT crash the pipeline (NF-05)

@@ -80,10 +80,12 @@ class HITLRespondResponse(BaseModel):
 
 class DecisionResponse(BaseModel):
     evaluation_id: str
+    startup_pitch: Optional[str] = None
     decision: Optional[str]          # PROCEED | HIGH-RISK | REVIEW
     final_score: Optional[float]
     final_confidence: Optional[float]
     final_score_uncertainty: Optional[float]
+    conflict_index: Optional[float] = None
     digital_twin: dict = {}          # Extracted DigitalTwin dict (F-01)
     retrieved_cases: list[dict] = []  # Extracted retrieved historical cases (F-04)
     retrieved_case_ids: list[str] = [] # List of retrieved case IDs for UI evidence count
@@ -100,10 +102,21 @@ class DecisionResponse(BaseModel):
     hitl_triggered: bool
     hitl_question: Optional[str]
     hitl_answer: Optional[str]
+    hitl_ci_before: Optional[float] = None
+    hitl_ci_after: Optional[float] = None
+    hitl_effectiveness: Optional[float] = None
     sensitivity_sweep: Optional[dict] = None
     market_intel: Optional[dict] = None
     extra_agents_triggered: list[str] = []
     version_info: dict
+    outcome_status: Optional[str] = "PENDING_VALIDATION"
+    outcome_notes: Optional[str] = ""
+    outcome_updated_at: Optional[str] = None
+
+
+class UpdateOutcomeRequest(BaseModel):
+    outcome_status: str  # PENDING_VALIDATION | SEED_FUNDED | GROWTH_FUNDED | OPERATIONAL_PROFITABLE | PIVOTED | SHUTDOWN | ACQUIRED
+    outcome_notes: Optional[str] = ""
 
 
 # ── Node imports (lazy, inside functions, to avoid circular imports) ──────────
@@ -269,16 +282,24 @@ async def _run_post_fusion(
         "market_intel": state.get("market_intel"),
         "extra_agents_triggered": state.get("extra_agents_triggered", []),
         "version_info": state.get("version_info", {}),
+        "outcome_status": state.get("outcome_status", "PENDING_VALIDATION"),
+        "outcome_notes": state.get("outcome_notes", ""),
+        "outcome_updated_at": state.get("outcome_updated_at"),
     }
     prog.store_result(evaluation_id, result)
     
     from hitl_store import save_evaluation_result
-    save_evaluation_result(evaluation_id, result)
+    save_evaluation_result(
+        evaluation_id,
+        result,
+        outcome_status=result["outcome_status"],
+        outcome_notes=result["outcome_notes"]
+    )
     
     prog.mark_complete(evaluation_id)
     logger.info(
         f"[{evaluation_id}] Evaluation complete. "
-        f"Decision={result['decision']}, Score={result['final_score']}"
+        f"Decision={result['decision']}, Score={result['final_score']}, Outcome={result['outcome_status']}"
     )
 
 
@@ -440,6 +461,8 @@ async def get_decision(evaluation_id: str) -> DecisionResponse:
         from hitl_store import load_evaluation_result
         persisted_result = load_evaluation_result(evaluation_id)
         if persisted_result:
+            if persisted_result.get("conflict_index") is None and persisted_result.get("variance_history"):
+                persisted_result["conflict_index"] = round(persisted_result["variance_history"][-1], 2)
             return DecisionResponse(**persisted_result)
 
     if row is None:
@@ -459,12 +482,19 @@ async def get_decision(evaluation_id: str) -> DecisionResponse:
             detail="Evaluation marked complete but result data is missing. This is a bug.",
         )
 
+    vh = result.get("variance_history") or []
+    ci_val = result.get("conflict_index")
+    if ci_val is None and vh:
+        ci_val = round(vh[-1], 2)
+
     return DecisionResponse(
         evaluation_id=evaluation_id,
+        startup_pitch=result.get("startup_pitch"),
         decision=result.get("decision"),
         final_score=result.get("final_score"),
         final_confidence=result.get("final_confidence"),
         final_score_uncertainty=result.get("final_score_uncertainty"),
+        conflict_index=ci_val,
         digital_twin=result.get("digital_twin", {}),
         retrieved_cases=result.get("retrieved_cases", []),
         retrieved_case_ids=result.get("retrieved_case_ids", []),
@@ -481,7 +511,16 @@ async def get_decision(evaluation_id: str) -> DecisionResponse:
         hitl_triggered=result.get("hitl_triggered", False),
         hitl_question=result.get("hitl_question"),
         hitl_answer=result.get("hitl_answer"),
+        hitl_ci_before=result.get("hitl_ci_before"),
+        hitl_ci_after=result.get("hitl_ci_after"),
+        hitl_effectiveness=result.get("hitl_effectiveness"),
+        sensitivity_sweep=result.get("sensitivity_sweep"),
+        market_intel=result.get("market_intel"),
+        extra_agents_triggered=result.get("extra_agents_triggered", []),
         version_info=result.get("version_info", {}),
+        outcome_status=result.get("outcome_status", "PENDING_VALIDATION"),
+        outcome_notes=result.get("outcome_notes", ""),
+        outcome_updated_at=result.get("outcome_updated_at"),
     )
 
 
@@ -513,3 +552,43 @@ async def replay_evaluation(evaluation_id: str) -> dict:
         )
 
     return {"evaluation_id": evaluation_id, "replay": True, **result}
+
+
+# ── Outcome Tracking & Lifecycle Management ───────────────────────────────────
+
+@router.patch("/evaluations/{evaluation_id}/outcome", tags=["Evaluation"])
+async def update_evaluation_outcome_route(evaluation_id: str, payload: UpdateOutcomeRequest):
+    """
+    Update the real-world milestone outcome for an evaluated startup idea.
+    Statuses: PENDING_VALIDATION | SEED_FUNDED | GROWTH_FUNDED | OPERATIONAL_PROFITABLE | PIVOTED | SHUTDOWN | ACQUIRED
+    """
+    from hitl_store import update_evaluation_outcome
+    success = update_evaluation_outcome(
+        evaluation_id=evaluation_id,
+        outcome_status=payload.outcome_status,
+        outcome_notes=payload.outcome_notes or ""
+    )
+    if not success:
+        raise HTTPException(status_code=404, detail=f"Evaluation {evaluation_id!r} not found in database.")
+
+    # Also update in-memory cache if currently active
+    cached = prog.get_progress(evaluation_id)
+    if cached and cached.get("result"):
+        cached["result"]["outcome_status"] = payload.outcome_status
+        cached["result"]["outcome_notes"] = payload.outcome_notes or ""
+
+    return {
+        "evaluation_id": evaluation_id,
+        "outcome_status": payload.outcome_status,
+        "outcome_notes": payload.outcome_notes,
+        "message": f"Startup outcome status successfully updated to {payload.outcome_status}."
+    }
+
+
+@router.get("/evaluations", tags=["Evaluation"])
+async def list_evaluations_route(limit: int = 50):
+    """
+    List historical evaluations along with their real-world outcome statuses.
+    """
+    from hitl_store import list_all_evaluations
+    return list_all_evaluations(limit=limit)

@@ -45,6 +45,7 @@ def conflict_index_node(state: ReviewBoardState) -> dict:
     variance_history.append(ci)
 
     result: dict = {
+        "conflict_index": round(ci, 2),
         "variance_history": variance_history,
         "conflict_detected": ci > Config.thresholds.theta_conflict,
         # Preserve or update hitl_ci_before

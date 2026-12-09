@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Activity, Cpu } from "lucide-react";
+import { Activity, Cpu, Database } from "lucide-react";
 import { useState, useEffect } from "react";
 import { checkHealth } from "@/lib/api";
 
@@ -47,6 +47,29 @@ export default function Navbar() {
 
         {/* Right side */}
         <div style={{ display: "flex", alignItems: "center", gap: "var(--space-4)" }}>
+          {/* Evaluations Database Link */}
+          <Link
+            href="/evaluations"
+            id="nav-database"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "5px",
+              color: "var(--text-secondary)",
+              fontSize: "0.78rem",
+              fontWeight: 600,
+              textDecoration: "none",
+              padding: "4px 10px",
+              borderRadius: "var(--radius-sm)",
+              background: "rgba(255,255,255,0.04)",
+              border: "1px solid var(--border)",
+              transition: "border-color var(--t-fast)",
+            }}
+          >
+            <Database size={13} color="var(--accent-300)" />
+            <span>Database</span>
+          </Link>
+
           {/* API Health dot */}
           <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
             <div style={{

@@ -3,6 +3,7 @@
 import React from "react";
 import type { DecisionTrace, Decision } from "@/lib/api";
 import { CheckCircle, XCircle, AlertTriangle, Shield, Info, TrendingUp, TrendingDown } from "lucide-react";
+import { SensitivityChart } from "./SensitivityChart";
 
 const DOMAIN_COLORS: Record<string, string> = {
   Finance:    "#22c55e",
@@ -119,7 +120,7 @@ export function DecisionHero({ trace }: { trace: DecisionTrace }) {
               Confidence
             </div>
             <div style={{ fontSize: "1.1rem", fontWeight: 800, color: "var(--text-primary)" }}>
-              {(trace.final_confidence * 100).toFixed(1)}%
+              {((trace.final_confidence ?? 0) * 100).toFixed(1)}%
             </div>
           </div>
           <div style={{ width: 1, background: "var(--border-subtle)" }} />
@@ -354,7 +355,7 @@ export function BoardTranscript({ trace }: { trace: DecisionTrace }) {
     if (trace.hitl_answer) {
       events.push({ icon: "💬", label: "User Responded", content: trace.hitl_answer });
     }
-    if (trace.hitl_effectiveness !== undefined) {
+    if (typeof trace.hitl_effectiveness === "number") {
       events.push({ icon: "📉", label: "Conflict Reduced", content: `CI before: ${(trace.hitl_ci_before ?? 0).toFixed(2)} → after: ${(trace.hitl_ci_after ?? 0).toFixed(2)} (Δ = ${trace.hitl_effectiveness.toFixed(2)})` });
     }
   }
@@ -432,8 +433,53 @@ export function VersionInfo({ trace }: { trace: DecisionTrace }) {
 // ── Market Intelligence Card (Scope A) ────────────────────────
 
 export function MarketIntelCard({ trace }: { trace: DecisionTrace }) {
-  const intel = (trace as any).market_intel;
-  if (!intel || intel.source === "none") return null;
+  const intel = trace.market_intel;
+  const hasSignals = Boolean(
+    intel && (
+      (intel.funding_signals && intel.funding_signals.length > 0) ||
+      (intel.competitor_signals && intel.competitor_signals.length > 0) ||
+      (intel.market_signals && intel.market_signals.length > 0)
+    )
+  );
+
+  if (!hasSignals) {
+    return (
+      <div style={{
+        background: "var(--surface)",
+        border: "1px dashed var(--border)",
+        borderRadius: "var(--radius-lg)",
+        padding: "var(--space-5) var(--space-6)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "var(--space-4)",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-4)" }}>
+          <div style={{ fontSize: "1.6rem" }}>🌐</div>
+          <div>
+            <div style={{ fontSize: "var(--text-sm)", fontWeight: 700, color: "var(--text-primary)" }}>
+              Live Market Intelligence
+            </div>
+            <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)", marginTop: "2px" }}>
+              {intel?.source === "duckduckgo" || intel?.source === "serpapi"
+                ? `Engine connected (${intel.source}). No external risk alerts were flagged for this query.`
+                : "Real-time search integration active. Run a fresh evaluation to fetch live web signals via DuckDuckGo."}
+            </div>
+          </div>
+        </div>
+        <span style={{
+          fontSize: "var(--text-xs)", fontWeight: 700, padding: "3px 10px",
+          borderRadius: "var(--radius-sm)", background: "rgba(99,102,241,0.15)",
+          color: "#818cf8", border: "1px solid rgba(99,102,241,0.3)",
+          textTransform: "uppercase", letterSpacing: "0.06em",
+        }}>
+          {intel?.source === "serpapi" ? "SerpAPI" : intel?.source === "duckduckgo" ? "DuckDuckGo" : "Live Search"}
+        </span>
+      </div>
+    );
+  }
+
+  const safeIntel = intel!;
 
   const sections: Array<{ label: string; key: "funding_signals" | "competitor_signals" | "market_signals"; color: string }> = [
     { label: "💰 Funding Activity", key: "funding_signals", color: "var(--success)" },
@@ -466,13 +512,13 @@ export function MarketIntelCard({ trace }: { trace: DecisionTrace }) {
           color: "#818cf8", border: "1px solid rgba(99,102,241,0.3)",
           textTransform: "uppercase", letterSpacing: "0.06em",
         }}>
-          {intel.source === "serpapi" ? "SerpAPI" : "DuckDuckGo"}
+          {safeIntel.source === "serpapi" ? "SerpAPI" : "DuckDuckGo"}
         </span>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "var(--space-4)" }}>
         {sections.map(({ label, key, color }) => {
-          const items: string[] = intel[key] ?? [];
+          const items: string[] = safeIntel[key] ?? [];
           if (!items.length) return null;
           return (
             <div key={key} style={{
@@ -544,6 +590,5 @@ export function ExtraAgentsBadge({ trace }: { trace: DecisionTrace }) {
 export function SensitivitySweep({ trace }: { trace: DecisionTrace }) {
   const sweep = trace.sensitivity_sweep as import("@/lib/api").SweepResult | undefined;
   if (!sweep?.by_domain) return null;
-  const { SensitivityChart } = require("./SensitivityChart");
   return <SensitivityChart sweep={sweep} />;
 }

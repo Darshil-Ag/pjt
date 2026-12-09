@@ -29,15 +29,51 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-SERPAPI_KEY = os.environ.get("SERPAPI_KEY", "")
+def _get_serpapi_key() -> str:
+    """Read SERPAPI_KEY dynamically from env / .env file."""
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(override=False)
+    except Exception:
+        pass
+    return os.environ.get("SERPAPI_KEY", "").strip()
+
+SERPAPI_KEY = _get_serpapi_key()
 _DDG_BASE = "https://api.duckduckgo.com/"
 
 
 async def _ddg_search(query: str, max_results: int = 5) -> list[str]:
     """
-    Free DuckDuckGo Instant Answer API — returns related topics as text snippets.
-    No API key required.
+    DuckDuckGo search — queries web search and extracts real snippets.
+    Zero API key required.
     """
+    import html
+    import re
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+    
+    # Method 1: ddgs library (robust keyless web search)
+    try:
+        def _sync_search() -> list[str]:
+            from ddgs import DDGS
+            results = list(DDGS().text(query, max_results=max_results))
+            out = []
+            for r in results:
+                title = r.get("title", "").strip()
+                body = r.get("body", "").strip()
+                if body:
+                    out.append(f"{title}: {body[:250]}" if title else body[:250])
+            return out
+
+        snippets = await asyncio.to_thread(_sync_search)
+        if snippets:
+            return snippets[:max_results]
+    except Exception as exc:
+        logger.debug(f"ddgs search failed for '{query}': {exc}")
+
+    # Method 2: Instant Answer API fallback
     params = {
         "q": query,
         "format": "json",
@@ -51,37 +87,45 @@ async def _ddg_search(query: str, max_results: int = 5) -> list[str]:
             data = resp.json()
 
         snippets: list[str] = []
-        # AbstractText — concise overview
         if data.get("AbstractText"):
             snippets.append(data["AbstractText"][:300])
-        # RelatedTopics — bullet items about related entities
         for topic in data.get("RelatedTopics", [])[:max_results]:
             if isinstance(topic, dict) and topic.get("Text"):
                 snippets.append(topic["Text"][:200])
-        return snippets
+        if snippets:
+            return snippets
+
     except Exception as exc:
-        logger.debug(f"DDG search failed for '{query}': {exc}")
-        return []
+        logger.debug(f"DDG API search failed for '{query}': {exc}")
+
+    return []
 
 
 async def _serpapi_search(query: str, max_results: int = 5) -> list[str]:
     """
-    SerpAPI Google search — richer results but requires SERPAPI_KEY env var.
-    Falls back silently if key is absent.
+    SerpAPI Google search — richer results when SERPAPI_KEY is configured.
+    Falls back gracefully if key is absent or request fails.
     """
-    if not SERPAPI_KEY:
+    key = _get_serpapi_key()
+    if not key:
         return []
     try:
         params = {
             "q": query,
-            "api_key": SERPAPI_KEY,
+            "api_key": key,
             "num": max_results,
             "output": "json",
         }
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get("https://serpapi.com/search", params=params)
-            resp.raise_for_status()
+            if resp.status_code != 200:
+                logger.warning(f"SerpAPI returned HTTP {resp.status_code}: {resp.text[:120]}")
+                return []
             data = resp.json()
+            if "error" in data:
+                logger.warning(f"SerpAPI error: {data.get('error')}")
+                return []
+
         snippets = []
         for result in data.get("organic_results", [])[:max_results]:
             title = result.get("title", "")
@@ -90,7 +134,7 @@ async def _serpapi_search(query: str, max_results: int = 5) -> list[str]:
                 snippets.append(f"{title}: {snippet[:200]}")
         return snippets
     except Exception as exc:
-        logger.debug(f"SerpAPI search failed for '{query}': {exc}")
+        logger.warning(f"SerpAPI search failed for '{query}': {exc}")
         return []
 
 
@@ -102,6 +146,8 @@ async def fetch_market_intel(
 ) -> dict:
     """
     Entry point: fetch real-time market intelligence for a startup.
+    1. Tries SerpAPI if SERPAPI_KEY is available.
+    2. Automatically falls back to DuckDuckGo if SerpAPI is absent, fails, or produces 0 results.
 
     Returns a dict with:
         {
@@ -111,29 +157,51 @@ async def fetch_market_intel(
           "source":            str,    # "serpapi" | "duckduckgo" | "none"
         }
 
-    Gracefully returns empty signals on any failure.
+    Gracefully returns empty signals on total failure.
     """
     logger.info(f"[{eval_id}] Fetching real-time market intelligence for '{industry}'...")
 
-    funding_q  = f"{industry} startup funding 2024 2025 venture capital"
+    funding_q  = f"{industry} startup funding venture capital investment"
     competitor_q = f"top companies {industry} {business_model} competitors"
-    market_q = f"{industry} {target_market} market size growth 2024 2025"
+    market_q = f"{industry} {target_market} market size trends"
 
-    # Run 3 queries concurrently — prefer SerpAPI, fall back to DDG
-    if SERPAPI_KEY:
-        funding_f, competitor_f, market_f = await asyncio.gather(
-            _serpapi_search(funding_q),
-            _serpapi_search(competitor_q),
-            _serpapi_search(market_q),
-        )
-        source = "serpapi"
-    else:
-        funding_f, competitor_f, market_f = await asyncio.gather(
-            _ddg_search(funding_q),
-            _ddg_search(competitor_q),
-            _ddg_search(market_q),
-        )
-        source = "duckduckgo"
+    key = _get_serpapi_key()
+    funding_f: list[str] = []
+    competitor_f: list[str] = []
+    market_f: list[str] = []
+    source = "none"
+
+    # Step 1: Attempt SerpAPI if key is configured
+    if key:
+        logger.info(f"[{eval_id}] Trying SerpAPI (Google Search)...")
+        try:
+            funding_f, competitor_f, market_f = await asyncio.gather(
+                _serpapi_search(funding_q),
+                _serpapi_search(competitor_q),
+                _serpapi_search(market_q),
+            )
+            if funding_f or competitor_f or market_f:
+                source = "serpapi"
+                logger.info(f"[{eval_id}] SerpAPI search successful!")
+            else:
+                logger.warning(f"[{eval_id}] SerpAPI produced 0 results. Falling back to DuckDuckGo...")
+        except Exception as exc:
+            logger.warning(f"[{eval_id}] SerpAPI query error: {exc}. Falling back to DuckDuckGo...")
+
+    # Step 2: Fallback to DuckDuckGo if SerpAPI wasn't used or yielded 0 results
+    if not (funding_f or competitor_f or market_f):
+        logger.info(f"[{eval_id}] Running DuckDuckGo search (zero-config fallback)...")
+        try:
+            funding_f, competitor_f, market_f = await asyncio.gather(
+                _ddg_search(funding_q),
+                _ddg_search(competitor_q),
+                _ddg_search(market_q),
+            )
+            if funding_f or competitor_f or market_f:
+                source = "duckduckgo"
+                logger.info(f"[{eval_id}] DuckDuckGo search successful!")
+        except Exception as exc:
+            logger.warning(f"[{eval_id}] DuckDuckGo fallback failed: {exc}")
 
     result = {
         "funding_signals":    funding_f[:5],
@@ -143,7 +211,7 @@ async def fetch_market_intel(
     }
 
     total = len(result["funding_signals"]) + len(result["competitor_signals"]) + len(result["market_signals"])
-    logger.info(f"[{eval_id}] Market intel fetched: {total} signals via {result['source']}.")
+    logger.info(f"[{eval_id}] Market intel complete: {total} signals via {result['source']}.")
     return result
 
 

@@ -75,42 +75,52 @@ async def context_router_node(state: ReviewBoardState) -> dict:
     model_name = Config.llm.router_model
     logger.info(f"[{eval_id}] Calling Gemini API ({model_name}) asynchronously for context routing...")
 
-    try:
-        response = await client.aio.models.generate_content(
-            model=model_name,
-            contents=prompt,
-            config=genai_types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=get_gemini_digital_twin_schema(),
-            ),
-        )
-        raw_text = response.text.strip() if response and response.text else "{}"
-        if "```" in raw_text:
-            raw_text = raw_text.split("```")[1]
-            if raw_text.startswith("json"):
-                raw_text = raw_text[4:].strip()
+    from key_rotator import is_rate_limit_error
 
-        import json
-        data = json.loads(raw_text)
-        if isinstance(data, dict):
-            if "digital_twin" in data and isinstance(data["digital_twin"], dict):
-                data = data["digital_twin"]
-            elif "DigitalTwin" in data and isinstance(data["DigitalTwin"], dict):
-                data = data["DigitalTwin"]
-            elif "result" in data and isinstance(data["result"], dict):
-                data = data["result"]
-            dt = DigitalTwin.model_validate(data)
-        else:
-            dt = DigitalTwin.model_validate_json(raw_text)
+    for attempt in range(2):
+        try:
+            client = genai.Client(api_key=Config.llm.google_api_key)
+            response = await client.aio.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=genai_types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=get_gemini_digital_twin_schema(),
+                ),
+            )
+            raw_text = response.text.strip() if response and response.text else "{}"
+            if "```" in raw_text:
+                raw_text = raw_text.split("```")[1]
+                if raw_text.startswith("json"):
+                    raw_text = raw_text[4:].strip()
 
-        logger.info(f"[{eval_id}] Context router extracted digital twin: {dt.model_dump()}")
-        return {"digital_twin": dt.model_dump()}
-    except Exception as exc:
-        logger.warning(
-            f"[{eval_id}] Context Router Gemini call failed ({exc}). "
-            "Falling back to Groq (llama-3.3-70b) for digital twin extraction..."
-        )
-        return await _context_router_groq_fallback(pitch, eval_id)
+            import json
+            data = json.loads(raw_text)
+            if isinstance(data, dict):
+                if "digital_twin" in data and isinstance(data["digital_twin"], dict):
+                    data = data["digital_twin"]
+                elif "DigitalTwin" in data and isinstance(data["DigitalTwin"], dict):
+                    data = data["DigitalTwin"]
+                elif "result" in data and isinstance(data["result"], dict):
+                    data = data["result"]
+                dt = DigitalTwin.model_validate(data)
+            else:
+                dt = DigitalTwin.model_validate_json(raw_text)
+
+            logger.info(f"[{eval_id}] Context router extracted digital twin: {dt.model_dump()}")
+            return {"digital_twin": dt.model_dump()}
+        except Exception as exc:
+            if is_rate_limit_error(exc) and attempt == 0:
+                logger.warning(
+                    f"[{eval_id}] Context Router Gemini rate limit ({exc}). Rotating key and retrying..."
+                )
+                Config.llm.rotate_google()
+                continue
+            logger.warning(
+                f"[{eval_id}] Context Router Gemini call failed ({exc}). "
+                "Falling back to Groq for digital twin extraction..."
+            )
+            return await _context_router_groq_fallback(pitch, eval_id)
 
 
 async def _context_router_groq_fallback(pitch: str, eval_id: str) -> dict:

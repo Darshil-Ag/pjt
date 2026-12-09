@@ -71,6 +71,9 @@ export interface DecisionTrace {
   red_team_severity?: "low" | "medium" | "high";
   red_team_reasoning?: string;
   version_info: Record<string, unknown>;
+  outcome_status?: string;
+  outcome_notes?: string;
+  outcome_updated_at?: string;
 }
 
 export interface AgentProgressEntry {
@@ -141,5 +144,31 @@ export async function checkHealth(): Promise<{ status: string; version: string }
     throw new Error(`Health check failed: ${res.status}`);
   }
   return res.json();
+}
+
+export async function updateEvaluationOutcome(
+  evaluationId: string,
+  outcomeStatus: string,
+  outcomeNotes: string = ""
+): Promise<{ evaluation_id: string; outcome_status: string; outcome_notes: string; message: string }> {
+  return request(`/evaluations/${evaluationId}/outcome`, {
+    method: "PATCH",
+    body: JSON.stringify({ outcome_status: outcomeStatus, outcome_notes: outcomeNotes }),
+  });
+}
+
+export async function listEvaluations(limit: number = 50): Promise<Array<{
+  evaluation_id: string;
+  company_name: string;
+  domain: string;
+  decision: string;
+  final_score: number;
+  final_confidence: number;
+  outcome_status: string;
+  outcome_notes: string;
+  outcome_updated_at: string | null;
+  created_at: string;
+}>> {
+  return request(`/evaluations?limit=${limit}`);
 }
 

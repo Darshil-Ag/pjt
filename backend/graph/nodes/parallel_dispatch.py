@@ -87,34 +87,44 @@ async def _get_domain_relevance(startup_pitch: str, eval_id: str) -> dict[str, f
     yourself passing Si into this function, you are violating the auditability boundary.
     """
     from google import genai
-    client = genai.Client(api_key=Config.llm.google_api_key)
-    prompt = _RI_PROMPT.format(pitch=startup_pitch)
+    from key_rotator import is_rate_limit_error
 
-    try:
-        response = await client.aio.models.generate_content(
-            model=Config.llm.router_model,
-            contents=prompt,
-        )
-        text = response.text.strip()
-        # Strip markdown code fences if model wraps output
-        if "```" in text:
-            text = text.split("```")[1]
-            if text.startswith("json"):
-                text = text[4:].strip()
-        ri = json.loads(text)
-        # Validate: all domains present, values in [0, 100]
-        result = {}
-        for d in DOMAINS:
-            val = float(ri.get(d, 50.0))
-            result[d] = max(0.0, min(100.0, val))
-        logger.info(f"[{eval_id}] Domain relevance Ri (F-07): {result}")
-        return result
-    except Exception as exc:
-        logger.warning(
-            f"[{eval_id}] Gemini Ri call failed ({exc}), falling back to uniform Ri=50. "
-            "Weights will be equal — log this as a calibration gap."
-        )
-        return {d: 50.0 for d in DOMAINS}
+    prompt = _RI_PROMPT.format(pitch=startup_pitch)
+    last_exc = None
+    for attempt in range(2):
+        try:
+            client = genai.Client(api_key=Config.llm.google_api_key)
+            response = await client.aio.models.generate_content(
+                model=Config.llm.router_model,
+                contents=prompt,
+            )
+            text = response.text.strip()
+            # Strip markdown code fences if model wraps output
+            if "```" in text:
+                text = text.split("```")[1]
+                if text.startswith("json"):
+                    text = text[4:].strip()
+            ri = json.loads(text)
+            # Validate: all domains present, values in [0, 100]
+            result = {}
+            for d in DOMAINS:
+                val = float(ri.get(d, 50.0))
+                result[d] = max(0.0, min(100.0, val))
+            logger.info(f"[{eval_id}] Domain relevance Ri (F-07): {result}")
+            return result
+        except Exception as exc:
+            last_exc = exc
+            if is_rate_limit_error(exc) and attempt == 0:
+                logger.warning(f"[{eval_id}] Gemini Ri rate limit ({exc}). Rotating key and retrying...")
+                Config.llm.rotate_google()
+                continue
+            break
+
+    logger.warning(
+        f"[{eval_id}] Gemini Ri call failed ({last_exc}), falling back to uniform Ri=50. "
+        "Weights will be equal — log this as a calibration gap."
+    )
+    return {d: 50.0 for d in DOMAINS}
 
 
 # ── Single Agent Call (F-05) ──────────────────────────────────────────────────
@@ -127,6 +137,7 @@ async def _single_agent_call(
     eval_id: str,
     persona_override: str = "",
     market_intel_block: str = "",
+    stagger_delay: float = 0.0,
 ) -> Optional[dict]:
     """
     Single domain agent coroutine.
@@ -136,17 +147,19 @@ async def _single_agent_call(
     with their own updated_at timestamp — no batching, no waiting for other agents.
 
     Returns {score, claim, cited_case_ids} on success.
-    Returns None after one retry on malformed JSON (F-05 acceptance criterion).
+    Returns None after retrying across available keys on failure.
     Failure is logged and the agent is excluded from fusion — does NOT crash the run (NF-05).
     """
     from progress import update_agent_status
     from groq import AsyncGroq
+    import random
 
-    # Mark this specific agent running immediately at coroutine start,
-    # independently of other agents (concurrent, not sequential).
+    if stagger_delay > 0:
+        await asyncio.sleep(stagger_delay)
+
+    # Mark this specific agent running immediately at coroutine start
     update_agent_status(eval_id, domain, "running")
 
-    client = AsyncGroq(api_key=Config.llm.groq_api_key)
     prompt = _AGENT_PROMPT.format(
         domain=domain,
         persona_override=f"SPECIALIST CONTEXT:\n{persona_override}" if persona_override else "",
@@ -157,13 +170,17 @@ async def _single_agent_call(
     )
 
     last_exc: Optional[Exception] = None
-    for attempt in range(2):  # Attempt 0 + one retry (F-05)
+    max_attempts = max(2, Config.llm.groq_key_count)
+
+    for attempt in range(max_attempts):
         try:
+            current_key = Config.llm.groq_api_key
+            client = AsyncGroq(api_key=current_key)
             resp = await client.chat.completions.create(
                 model=Config.llm.worker_model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.3,
-                max_tokens=1024,  # Reasoning models need extra headroom: ~200 reasoning + ~100 output tokens
+                max_tokens=1024,
             )
             raw = (resp.choices[0].message.content or "").strip()
             # Strip markdown code fences if model wraps output
@@ -174,8 +191,7 @@ async def _single_agent_call(
             # Guard: reasoning models may return empty content if max_tokens was hit mid-think
             if not raw:
                 raise ValueError(
-                    "Model returned empty content — reasoning tokens may have exhausted the budget. "
-                    "Check max_tokens."
+                    "Model returned empty content — reasoning tokens may have exhausted budget."
                 )
             parsed = json.loads(raw)
 
@@ -193,18 +209,30 @@ async def _single_agent_call(
 
         except (json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
             last_exc = exc
-            if attempt == 0:
+            if attempt < max_attempts - 1:
                 logger.warning(
-                    f"[{eval_id}] {domain} agent returned malformed output (attempt 1/2): {exc}. Retrying..."
+                    f"[{eval_id}] {domain} agent returned malformed output (attempt {attempt+1}/{max_attempts}): {exc}. Retrying..."
                 )
-            # Fall through to retry
+                await asyncio.sleep(0.3)
+                continue
 
         except Exception as exc:
-            logger.error(f"[{eval_id}] {domain} agent unexpected error (attempt {attempt+1}/2): {exc}")
+            from key_rotator import is_rate_limit_error
             last_exc = exc
-            break  # Non-JSON errors (network, auth) don't benefit from retry
+            if is_rate_limit_error(exc) and attempt < max_attempts - 1:
+                logger.warning(
+                    f"[{eval_id}] {domain} agent hit rate limit ({exc}). Rotating Groq key (attempt {attempt+1}/{max_attempts})..."
+                )
+                Config.llm.rotate_groq(failed_key=current_key)
+                await asyncio.sleep(0.5 * (attempt + 1) + random.uniform(0.1, 0.4))
+                continue
+            logger.error(f"[{eval_id}] {domain} agent error (attempt {attempt+1}/{max_attempts}): {exc}")
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(0.5)
+                continue
+            break
 
-    logger.error(f"[{eval_id}] {domain} agent FAILED after retry: {last_exc}. Excluding from fusion (NF-05).")
+    logger.error(f"[{eval_id}] {domain} agent FAILED after {max_attempts} attempts: {last_exc}. Excluding from fusion (NF-05).")
     update_agent_status(eval_id, domain, "error")
     return None
 

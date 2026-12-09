@@ -357,7 +357,7 @@ class TestParallelDispatchNode:
             async def mock_groq_create(**kwargs):
                 content = kwargs["messages"][0]["content"]
                 for d, s in expected_scores.items():
-                    if d in content:
+                    if f"You are the {d} specialist" in content:
                         return self._make_groq_response(d, s)
                 return self._make_groq_response("Finance", 50)
 

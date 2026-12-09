@@ -73,35 +73,34 @@ async def _generate_hitl_question(
     """Generate a targeted clarifying question via Gemini (F-09)."""
     from google import genai
 
-    client = genai.Client(api_key=Config.llm.google_api_key)
-    prompt = _HITL_QUESTION_PROMPT.format(
-        domain_low=domain_low,
-        score_low=int(score_low),
-        claim_low=claim_low or f"low {domain_low} viability",
-        domain_high=domain_high,
-        score_high=int(score_high),
-        claim_high=claim_high or f"high {domain_high} viability",
-        triggered_field=triggered_field.replace("_", " "),
-    )
+    from key_rotator import is_rate_limit_error
 
-    try:
-        response = await client.aio.models.generate_content(
-            model=Config.llm.router_model,
-            contents=prompt,
-        )
-        question = response.text.strip().strip('"\'')
-        logger.info(f"[{eval_id}] HITL question generated: {question!r}")
-        return question
-    except Exception as exc:
-        # Fallback to a deterministic question if Gemini fails
-        fallback = (
-            f"The board is divided on your startup's {triggered_field.replace('_', ' ')}. "
-            f"The {domain_low} specialist rated it {int(score_low)}/100 while the {domain_high} "
-            f"specialist rated it {int(score_high)}/100. "
-            f"Can you provide more detail about your {triggered_field.replace('_', ' ')}?"
-        )
-        logger.warning(f"[{eval_id}] Gemini HITL question failed ({exc}), using fallback.")
-        return fallback
+    for attempt in range(2):
+        try:
+            client = genai.Client(api_key=Config.llm.google_api_key)
+            response = await client.aio.models.generate_content(
+                model=Config.llm.router_model,
+                contents=prompt,
+            )
+            question = response.text.strip().strip('"\'')
+            logger.info(f"[{eval_id}] HITL question generated: {question!r}")
+            return question
+        except Exception as exc:
+            if is_rate_limit_error(exc) and attempt == 0:
+                logger.warning(
+                    f"[{eval_id}] Gemini HITL question rate limit ({exc}). Rotating key and retrying..."
+                )
+                Config.llm.rotate_google()
+                continue
+            # Fallback to a deterministic question if Gemini fails
+            fallback = (
+                f"The board is divided on your startup's {triggered_field.replace('_', ' ')}. "
+                f"The {domain_low} specialist rated it {int(score_low)}/100 while the {domain_high} "
+                f"specialist rated it {int(score_high)}/100. "
+                f"Can you provide more detail about your {triggered_field.replace('_', ' ')}?"
+            )
+            logger.warning(f"[{eval_id}] Gemini HITL question failed ({exc}), using fallback.")
+            return fallback
 
 
 # ── hitl_node ─────────────────────────────────────────────────────────────────

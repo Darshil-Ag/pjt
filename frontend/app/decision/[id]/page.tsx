@@ -15,7 +15,7 @@ import {
   MarketIntelCard,
   ExtraAgentsBadge,
 } from "@/components/Dashboard";
-import { getDecision, getEvaluationStatus } from "@/lib/api";
+import { getDecision, getEvaluationStatus, updateEvaluationOutcome } from "@/lib/api";
 import type { DecisionTrace, ProgressResponse } from "@/lib/api";
 import { RefreshCw, Copy, CheckCircle2 } from "lucide-react";
 import ReportGenerator from "@/components/ReportGenerator";
@@ -36,6 +36,9 @@ export default function DecisionPage() {
   const [traceError, setTraceError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>("Overview");
   const [copied, setCopied] = useState(false);
+  const [outcomeStatus, setOutcomeStatus] = useState<string>("PENDING_VALIDATION");
+  const [updatingOutcome, setUpdatingOutcome] = useState(false);
+  const [outcomeSuccessMsg, setOutcomeSuccessMsg] = useState(false);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -46,6 +49,9 @@ export default function DecisionPage() {
     try {
       const data = await getDecision(id);
       setTrace(data);
+      if (data.outcome_status) {
+        setOutcomeStatus(data.outcome_status);
+      }
     } catch (err) {
       setTraceError(err instanceof Error ? err.message : "Failed to load decision trace.");
     } finally {
@@ -226,6 +232,123 @@ export default function DecisionPage() {
                 </div>
               )}
 
+              {/* Submitted Startup Pitch Card */}
+              {trace.startup_pitch && (
+                <div className="card fade-in" style={{
+                  marginBottom: "var(--space-6)",
+                  background: "rgba(15, 21, 35, 0.6)",
+                  border: "1px solid var(--border)",
+                  padding: "var(--space-5) var(--space-6)",
+                }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "var(--space-3)" }}>
+                    <span style={{ fontSize: "0.75rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--accent-300)" }}>
+                      📝 Submitted Startup Pitch
+                    </span>
+                    {Boolean(trace.digital_twin?.industry) && (
+                      <span style={{
+                        fontSize: "0.75rem", padding: "2px 10px", borderRadius: "999px",
+                        background: "rgba(99,102,241,0.15)", color: "#818cf8", border: "1px solid rgba(99,102,241,0.3)"
+                      }}>
+                        {String(trace.digital_twin!.industry)}
+                      </span>
+                    )}
+                  </div>
+                  <p style={{
+                    margin: 0,
+                    fontSize: "0.88rem",
+                    lineHeight: 1.65,
+                    color: "var(--text-secondary)",
+                    whiteSpace: "pre-wrap",
+                  }}>
+                    {trace.startup_pitch}
+                  </p>
+                </div>
+              )}
+
+              {/* Lifecycle Outcome Tracker (Self-Growing DB Feedback Loop) */}
+              <div className="card fade-in" style={{
+                marginBottom: "var(--space-6)",
+                background: "rgba(18, 24, 38, 0.75)",
+                border: "1px solid var(--border)",
+                padding: "var(--space-4) var(--space-6)",
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "var(--space-4)",
+              }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
+                  <span style={{ fontSize: "1.25rem" }}>🌱</span>
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
+                      <span style={{ fontSize: "0.82rem", fontWeight: 700, color: "var(--text-primary)", letterSpacing: "0.02em" }}>
+                        Startup Lifecycle Outcome Tracker
+                      </span>
+                      <span style={{
+                        fontSize: "0.7rem",
+                        padding: "1px 8px",
+                        borderRadius: "999px",
+                        background: "rgba(34,197,94,0.12)",
+                        color: "#4ade80",
+                        border: "1px solid rgba(34,197,94,0.25)",
+                        fontWeight: 600,
+                      }}>
+                        Self-Growing DB
+                      </span>
+                    </div>
+                    <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+                      Records real-world venture trajectory to calibrate future board decisions and precedents.
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
+                  {outcomeSuccessMsg && (
+                    <span style={{ fontSize: "0.78rem", color: "var(--success)", display: "flex", alignItems: "center", gap: "4px" }}>
+                      <CheckCircle2 size={13} /> Updated in DB
+                    </span>
+                  )}
+                  <select
+                    id="outcome-status-select"
+                    value={outcomeStatus}
+                    disabled={updatingOutcome}
+                    onChange={async (e) => {
+                      const newStatus = e.target.value;
+                      setOutcomeStatus(newStatus);
+                      setUpdatingOutcome(true);
+                      try {
+                        await updateEvaluationOutcome(trace.evaluation_id, newStatus);
+                        setOutcomeSuccessMsg(true);
+                        setTimeout(() => setOutcomeSuccessMsg(false), 2500);
+                      } catch (err) {
+                        console.error("Failed to update outcome:", err);
+                      } finally {
+                        setUpdatingOutcome(false);
+                      }
+                    }}
+                    style={{
+                      background: "var(--surface)",
+                      color: "var(--text-primary)",
+                      border: "1px solid var(--border-hover)",
+                      borderRadius: "var(--radius-sm)",
+                      padding: "6px 12px",
+                      fontSize: "0.82rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      outline: "none",
+                    }}
+                  >
+                    <option value="PENDING_VALIDATION">⏳ Pending Validation (Active Evaluation)</option>
+                    <option value="SEED_FUNDED">🚀 Seed Funded (Raised Capital)</option>
+                    <option value="GROWTH_FUNDED">🦄 Growth Funded (Series A+)</option>
+                    <option value="OPERATIONAL_PROFITABLE">💼 Bootstrapped & Operational</option>
+                    <option value="PIVOTED">🔄 Pivoted Business Model</option>
+                    <option value="SHUTDOWN">🛑 Dormant / Shutdown</option>
+                    <option value="ACQUIRED">🏆 Acquired / Exited</option>
+                  </select>
+                </div>
+              </div>
+
               {/* Tabs */}
               <div style={{
                 display: "flex", gap: "var(--space-1)",
@@ -261,39 +384,42 @@ export default function DecisionPage() {
 
                 {/* ── Overview ── */}
                 {activeTab === "Overview" && (
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "var(--space-6)" }}>
-                    <div className="card">
-                      <h3 style={{ marginBottom: "var(--space-6)" }}>Risk Radar</h3>
-                      <AgentRadarChart trace={trace} />
-                    </div>
-                    <div className="card" style={{ display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
-                      <h3>Key Metrics</h3>
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "var(--space-4)" }}>
-                        {[
-                          { label: "Final Score", value: trace.final_score !== undefined ? `${trace.final_score.toFixed(1)}` : "—", sub: `± ${(trace.final_score_uncertainty ?? 0).toFixed(1)} uncertainty` },
-                          { label: "Confidence", value: trace.final_confidence !== undefined ? `${(trace.final_confidence * 100).toFixed(1)}%` : "—", sub: "C_final = Σ(Wᵢ·Cᵢ)" },
-                          { label: "Conflict Index", value: trace.conflict_index !== undefined ? trace.conflict_index.toFixed(2) : "—", sub: "CI = Var(S₁…S₅)" },
-                          { label: "HITL Triggered", value: trace.hitl_triggered ? "Yes" : "No", sub: trace.hitl_effectiveness !== undefined ? `Δ CI = ${trace.hitl_effectiveness.toFixed(2)}` : "" },
-                        ].map(m => (
-                          <div key={m.label} className="metric-card">
-                            <span className="metric-label">{m.label}</span>
-                            <span className="metric-value" style={{ fontSize: "1.5rem" }}>{m.value}</span>
-                            {m.sub && <span className="metric-sub">{m.sub}</span>}
-                          </div>
-                        ))}
+                  <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-6)" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "var(--space-6)" }}>
+                      <div className="card">
+                        <h3 style={{ marginBottom: "var(--space-6)" }}>Risk Radar</h3>
+                        <AgentRadarChart trace={trace} />
                       </div>
-                      {trace.red_team_flag && (
-                        <>
-                          <div className="divider" />
-                          <div style={{ padding: "var(--space-4)", borderRadius: "var(--radius-md)", background: "rgba(248,81,73,0.08)", border: "1px solid var(--danger)" }}>
-                            <p style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--danger)", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: "var(--space-2)" }}>
-                              🛡️ Red Team — {trace.red_team_severity?.toUpperCase()} Severity
-                            </p>
-                            <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", margin: 0 }}>{trace.red_team_reasoning}</p>
-                          </div>
-                        </>
-                      )}
+                      <div className="card" style={{ display: "flex", flexDirection: "column", gap: "var(--space-5)" }}>
+                        <h3>Key Metrics</h3>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "var(--space-4)" }}>
+                          {[
+                            { label: "Final Score", value: typeof trace.final_score === "number" ? `${trace.final_score.toFixed(1)}` : "—", sub: `± ${(trace.final_score_uncertainty ?? 0).toFixed(1)} uncertainty` },
+                            { label: "Confidence", value: typeof trace.final_confidence === "number" ? `${(trace.final_confidence * 100).toFixed(1)}%` : "—", sub: "C_final = Σ(Wᵢ·Cᵢ)" },
+                            { label: "Conflict Index", value: typeof trace.conflict_index === "number" ? trace.conflict_index.toFixed(2) : "—", sub: "CI = Var(S₁…S₅)" },
+                            { label: "HITL Triggered", value: trace.hitl_triggered ? "Yes" : "No", sub: typeof trace.hitl_effectiveness === "number" ? `Δ CI = ${trace.hitl_effectiveness.toFixed(2)}` : "" },
+                          ].map(m => (
+                            <div key={m.label} className="metric-card">
+                              <span className="metric-label">{m.label}</span>
+                              <span className="metric-value" style={{ fontSize: "1.5rem" }}>{m.value}</span>
+                              {m.sub && <span className="metric-sub">{m.sub}</span>}
+                            </div>
+                          ))}
+                        </div>
+                        {trace.red_team_flag && (
+                          <>
+                            <div className="divider" />
+                            <div style={{ padding: "var(--space-4)", borderRadius: "var(--radius-md)", background: "rgba(248,81,73,0.08)", border: "1px solid var(--danger)" }}>
+                              <p style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--danger)", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: "var(--space-2)" }}>
+                                🛡️ Red Team — {trace.red_team_severity?.toUpperCase()} Severity
+                              </p>
+                              <p style={{ fontSize: "0.85rem", color: "var(--text-secondary)", margin: 0 }}>{trace.red_team_reasoning}</p>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     </div>
+                    <MarketIntelCard trace={trace} />
                   </div>
                 )}
 
@@ -338,6 +464,8 @@ export default function DecisionPage() {
                             ? (c.similarity_score * 100).toFixed(1) + "%"
                             : null;
 
+                          const isLiveSignal = cid.startsWith("live_") || String(c.split ?? "") === "live_market" || outcome === "unknown";
+
                           return (
                             <div key={cid} className="card" style={{ padding: "var(--space-4)", background: "var(--bg-elevated)", border: "1px solid var(--border)" }}>
                               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "var(--space-2)", flexWrap: "wrap", gap: "var(--space-2)" }}>
@@ -360,9 +488,21 @@ export default function DecisionPage() {
                                       Similarity: <strong style={{ color: "var(--text-secondary)" }}>{similarity}</strong>
                                     </span>
                                   )}
-                                  <span className={`badge ${outcome === "success" ? "badge-proceed" : outcome === "failed" ? "badge-highrisk" : "badge-review"}`}>
-                                    {outcome.toUpperCase()}
-                                  </span>
+                                  {isLiveSignal ? (
+                                    <span className="badge" style={{
+                                      background: "rgba(14, 165, 233, 0.15)",
+                                      color: "#38bdf8",
+                                      border: "1px solid rgba(14, 165, 233, 0.35)",
+                                      fontWeight: 600,
+                                      letterSpacing: "0.04em",
+                                    }}>
+                                      🌐 LIVE MARKET SIGNAL
+                                    </span>
+                                  ) : (
+                                    <span className={`badge ${outcome === "success" ? "badge-proceed" : outcome === "failed" ? "badge-highrisk" : "badge-review"}`}>
+                                      {outcome.toUpperCase()}
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                               {summary && (

@@ -66,10 +66,74 @@ class _LLMConfig:
     worker_model: str = _cfg["llm"]["worker_model"]
     router_model: str = _cfg["llm"]["router_model"]
     red_team_model: str = _cfg["llm"]["red_team_model"]
-    groq_api_key: str = os.environ.get("GROQ_API_KEY", "")
-    google_api_key: str = os.environ.get("GOOGLE_API_KEY", "")
     supabase_url: str = os.environ.get("SUPABASE_URL", "")
     supabase_key: str = os.environ.get("SUPABASE_KEY", "")
+
+    def __init__(self):
+        self._groq_override = None
+        self._google_override = None
+
+    @property
+    def groq_api_key(self) -> str:
+        if self._groq_override is not None:
+            return self._groq_override
+        try:
+            from key_rotator import get_groq_key
+            k = get_groq_key()
+            return k if k else os.environ.get("GROQ_API_KEY", "")
+        except Exception:
+            return os.environ.get("GROQ_API_KEY", "")
+
+    @groq_api_key.setter
+    def groq_api_key(self, val: str):
+        self._groq_override = val
+
+    @groq_api_key.deleter
+    def groq_api_key(self):
+        self._groq_override = None
+
+    @property
+    def groq_key_count(self) -> int:
+        try:
+            from key_rotator import groq_rotator
+            return groq_rotator.key_count
+        except Exception:
+            return 1
+
+    @property
+    def google_api_key(self) -> str:
+        if self._google_override is not None:
+            return self._google_override
+        try:
+            from key_rotator import get_google_key
+            k = get_google_key()
+            return k if k else os.environ.get("GOOGLE_API_KEY", "")
+        except Exception:
+            return os.environ.get("GOOGLE_API_KEY", "")
+
+    @google_api_key.setter
+    def google_api_key(self, val: str):
+        self._google_override = val
+
+    @google_api_key.deleter
+    def google_api_key(self):
+        self._google_override = None
+
+    def rotate_groq(self, failed_key: str = None) -> str:
+        try:
+            from key_rotator import rotate_groq_key
+            self._groq_override = None
+            return rotate_groq_key(failed_key)
+        except Exception:
+            return self.groq_api_key
+
+    def rotate_google(self, failed_key: str = None) -> str:
+        try:
+            from key_rotator import rotate_google_key
+            self._google_override = None
+            return rotate_google_key(failed_key)
+        except Exception:
+            return self.google_api_key
 
 
 class _CalibrationConfig:
